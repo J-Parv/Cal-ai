@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SnapCal</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f4f4f2;color:#151515;padding:16px 16px 40px;max-width:480px;margin:auto}
+h1{font-size:24px;margin:4px 0 14px}
+h2{font-size:16px;margin:20px 0 8px}
+.card{background:#fff;border-radius:18px;padding:16px;margin-bottom:12px}
+.big{font-size:44px;font-weight:800}
+.muted{color:#777;font-size:13px}
+.bar{height:8px;background:#eee;border-radius:8px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;width:0;background:#151515}
+.row{display:flex;gap:8px}
+.row>*{flex:1;min-width:0}
+button,.btn{display:block;width:100%;border:0;border-radius:14px;padding:14px;font-size:16px;font-weight:700;background:#151515;color:#fff;text-align:center;margin-top:8px}
+.light{background:#e8e8e5;color:#151515}
+input[type=text],input[type=number],input[type=password]{width:100%;padding:10px;border:1px solid #ddd;border-radius:10px;font-size:15px}
+label{font-size:12px;color:#777;display:block;margin-top:8px}
+input[type=file]{display:none}
+img.preview{width:100%;border-radius:14px;max-height:280px;object-fit:cover}
+.meal{display:flex;gap:10px;align-items:center}
+.meal img{width:56px;height:56px;border-radius:10px;object-fit:cover}
+.meal div{flex:1;min-width:0}
+.meal button{width:auto;margin:0;padding:8px 12px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<h1>📸 SnapCal</h1>
+
+<div class="card">
+  <div class="muted">Calories today</div>
+  <div><span class="big" id="tCal">0</span> <span class="muted" id="gCal"></span></div>
+  <div class="bar"><i id="bCal"></i></div>
+</div>
+<div class="row">
+  <div class="card"><div class="muted">Protein</div><b id="tP"></b><div class="bar"><i id="bP"></i></div></div>
+  <div class="card"><div class="muted">Carbs</div><b id="tC"></b><div class="bar"><i id="bC"></i></div></div>
+  <div class="card"><div class="muted">Fats</div><b id="tF"></b><div class="bar"><i id="bF"></i></div></div>
+</div>
+
+<label class="btn" style="color:#fff;font-size:16px">📷 Snap food<input type="file" accept="image/*" capture="environment" id="cam"></label>
+<label class="btn light" style="font-size:16px;color:#151515">🖼️ Pick from gallery<input type="file" accept="image/*" id="gal"></label>
+<button class="light" id="manual">✏️ Add by hand</button>
+
+<div class="card hide" id="result" style="margin-top:12px">
+  <img class="preview hide" id="preview" alt="Your food">
+  <div id="status" class="muted" style="margin-top:8px"></div>
+  <button class="light hide" id="retry">Try again</button>
+  <div id="form" class="hide">
+    <label>Food<input type="text" id="fName"></label>
+    <div class="row">
+      <label>Calories (kcal)<input type="number" inputmode="decimal" id="fCal"></label>
+      <label>Protein (g)<input type="number" inputmode="decimal" id="fP"></label>
+    </div>
+    <div class="row">
+      <label>Carbs (g)<input type="number" inputmode="decimal" id="fC"></label>
+      <label>Fats (g)<input type="number" inputmode="decimal" id="fF"></label>
+    </div>
+    <button id="save">Log this meal</button>
+  </div>
+  <button class="light" id="cancel">Cancel</button>
+</div>
+
+<h2>Today's meals</h2>
+<div id="list"></div>
+
+<details class="card" style="margin-top:16px">
+  <summary>⚙️ Goals and settings</summary>
+  <div class="row">
+    <label>Calorie goal<input type="number" id="sCal"></label>
+    <label>Protein goal (g)<input type="number" id="sP"></label>
+  </div>
+  <div class="row">
+    <label>Carbs goal (g)<input type="number" id="sC"></label>
+    <label>Fats goal (g)<input type="number" id="sF"></label>
+  </div>
+  <label>Family passcode<input type="password" id="sPass"></label>
+  <div class="muted" style="margin-top:8px">Meals are saved only on this phone. Food photos are sent to an AI service to be read.</div>
+  <button id="sSave">Save settings</button>
+</details>
+
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } }
+};
+// Private server that holds the API key
+const WORKER_URL = "https://snapcal.106jainparv.workers.dev";
+const DEFAULTS = {
+  cal: 2000, p: 100, c: 250, f: 65,
+  pass: ""
+};
+let settings = Object.assign({}, DEFAULTS, store.get("sc_settings", {}));
+delete settings.key; delete settings.model; store.set("sc_settings", settings); // removes any old saved key
+let meals = store.get("sc_meals", []);
+let photo = "", thumb = "", job = 0;
+
+const today = () => new Date().toDateString();
+const num = v => Math.max(0, Math.round(Number(v) || 0));
+
+function render() {
+  const list = meals.filter(m => m.day === today());
+  const sum = k => list.reduce((a, m) => a + m[k], 0);
+  [["cal","tCal","bCal"],["p","tP","bP"],["c","tC","bC"],["f","tF","bF"]].forEach(([k, t, b]) => {
+    $(t).textContent = k === "cal" ? sum(k) : sum(k) + " / " + settings[k] + "g";
+    $(b).style.width = Math.min(100, sum(k) / (settings[k] || 1) * 100) + "%";
+  });
+  $("gCal").textContent = "of " + settings.cal + " kcal";
+  $("list").textContent = list.length ? "" : "Nothing logged yet.";
+  list.slice().reverse().forEach(m => {
+    const card = document.createElement("div");
+    card.className = "card meal";
+    if (m.img) { const i = document.createElement("img"); i.src = m.img; i.alt = ""; card.append(i); }
+    const info = document.createElement("div");
+    const name = document.createElement("b"); name.textContent = m.name;
+    const sub = document.createElement("div"); sub.className = "muted";
+    sub.textContent = `${m.cal} kcal · P ${m.p}g · C ${m.c}g · F ${m.f}g`;
+    info.append(name, sub);
+    const del = document.createElement("button");
+    del.className = "light"; del.textContent = "✕";
+    del.onclick = () => { meals = meals.filter(x => x.id !== m.id); store.set("sc_meals", meals); render(); };
+    card.append(info, del);
+    $("list").append(card);
+  });
+}
+
+function shrink(file, size) {
+  return new Promise((ok, bad) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, size / Math.max(img.width, img.height));
+      const cv = document.createElement("canvas");
+      cv.width = img.width * s; cv.height = img.height * s;
+      cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+      ok(cv.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = () => bad(new Error("Could not open this photo."));
+    img.src = url;
+  });
+}
+
+function showForm(d) {
+  $("fName").value = d.name || "";
+  $("fCal").value = d.cal ?? ""; $("fP").value = d.p ?? "";
+  $("fC").value = d.c ?? ""; $("fF").value = d.f ?? "";
+  $("form").classList.remove("hide");
+}
+
+async function analyse() {
+  const mine = ++job;
+  $("retry").classList.add("hide");
+  $("form").classList.add("hide");
+  $("status").textContent = "Looking at your food…";
+  try {
+    const res = await fetch(WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pass: settings.pass, image: photo })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(res.status === 401 ? "Wrong passcode. Add it in Goals and settings below." : `AI error ${res.status}. Please try again later.`);
+    const match = String(data.choices?.[0]?.message?.content || "").match(/\{[\s\S]*\}/);
+    if (!match) throw new Error("The AI did not give a clear answer.");
+    const r = JSON.parse(match[0]);
+    if (mine !== job) return;
+    if (!r.food) throw new Error("No food found. Try a clearer photo.");
+    $("status").textContent = "This is an estimate. Fix any number before saving.";
+    showForm({ name: r.name, cal: num(r.calories), p: num(r.protein), c: num(r.carbs), f: num(r.fats) });
+  } catch (e) {
+    if (mine !== job) return;
+    $("status").textContent = e.message;
+    $("retry").classList.remove("hide");
+  }
+}
+
+async function pick(e) {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  job++;
+  $("result").classList.remove("hide");
+  $("form").classList.add("hide");
+  try {
+    photo = await shrink(file, 1024);
+    thumb = await shrink(file, 120);
+  } catch (err) { $("status").textContent = err.message; return; }
+  $("preview").src = photo;
+  $("preview").classList.remove("hide");
+  $("result").scrollIntoView({ behavior: "smooth" });
+  analyse();
+}
+
+function close_() { job++; photo = thumb = ""; $("result").classList.add("hide"); }
+
+$("cam").onchange = $("gal").onchange = pick;
+$("retry").onclick = analyse;
+$("cancel").onclick = close_;
+$("manual").onclick = () => {
+  close_();
+  $("result").classList.remove("hide");
+  $("preview").classList.add("hide");
+  $("retry").classList.add("hide");
+  $("status").textContent = "";
+  showForm({});
+};
+$("save").onclick = () => {
+  meals.push({ id: Date.now(), day: today(), name: $("fName").value.trim() || "Meal",
+    cal: num($("fCal").value), p: num($("fP").value), c: num($("fC").value), f: num($("fF").value), img: thumb });
+  if (!store.set("sc_meals", meals)) alert("This phone could not save the meal. It will be lost when you close the page.");
+  close_(); render();
+};
+
+const fields = { sCal: "cal", sP: "p", sC: "c", sF: "f", sPass: "pass" };
+for (const id in fields) $(id).value = settings[fields[id]];
+$("sSave").onclick = () => {
+  for (const id in fields) {
+    const k = fields[id];
+    settings[k] = k === "pass" ? $(id).value.trim() : num($(id).value) || DEFAULTS[k];
+    $(id).value = settings[k];
+  }
+  store.set("sc_settings", settings); render();
+};
+document.addEventListener("visibilitychange", render);
+render();
+</script>
+</body>
+</html>
